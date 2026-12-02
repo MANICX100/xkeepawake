@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        cc: [ gcc, clang ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install minimal dependency (libxcb1-dev)
+        run: sudo apt-get update && sudo apt-get install -y libxcb1-dev pkg-config
+
+      - name: Build with strict warnings (-Werror)
+        run: make CC=${{ matrix.cc }} CFLAGS="-O3 -flto -ffunction-sections -fdata-sections -fvisibility=hidden -Werror"
+
+      - name: Run unit tests
+        run: make CC=${{ matrix.cc }} test
+
+      - name: Verify binary size and minimal shared dependencies
+        run: |
+          make size
+          ! ldd ./xkeepawake | grep -iE 'gtk|glib|qt|dbus|systemd|x11|cairo|png|m\.so'

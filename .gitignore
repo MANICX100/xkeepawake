@@ -1,0 +1,13 @@
+# Build artifacts
+xkeepawake
+*.o
+*.d
+tests/test_unit
+
+# Editor / OS
+*.swp
+*~
+.DS_Store
+
+# Local agent tooling
+skills/
