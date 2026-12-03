@@ -121,6 +121,21 @@ static void print_usage(FILE *out) {
         XKEEPAWAKE_VERSION);
 }
 
+static void apply_toggle(inhibit_ctx_t *inh, x11_ctx_t *x11, dbus_sni_t *sni,
+                         int64_t *next_ping, bool verbose) {
+    bool next_state = !inh->active;
+    inhibit_set(inh, next_state);
+    x11_tray_set_active(x11, next_state);
+    dbus_sni_set_active(sni, next_state);
+    if (next_state) {
+        *next_ping = monotonic_ms() + X11_PING_INTERVAL_MS;
+    }
+    if (verbose) {
+        fprintf(stderr, "xkeepawake: toggled -> %s\n",
+                next_state ? "ACTIVE" : "PAUSED");
+    }
+}
+
 int main(int argc, char **argv) {
     bool start_paused = false;
     bool enable_tray  = true;
@@ -208,6 +223,40 @@ int main(int argc, char **argv) {
 
     bool running = true;
     while (running) {
+        /*
+         * Drain any events already buffered in userspace before poll():
+         * xcb_wait_for_reply() (e.g. during x11_set_inhibit/ping) reads events
+         * off the socket into XCB's internal queue, leaving the fd empty.
+         * Zero syscalls when nothing is queued.
+         */
+        if (x11 != NULL) {
+            x11_event_t qev = x11_dispatch_queued(x11);
+            if (qev == X11_EVENT_TOGGLE) {
+                apply_toggle(&inh, x11, &sni, &next_ping, verbose);
+                continue;
+            } else if (qev == X11_EVENT_QUIT) {
+                running = false;
+                break;
+            } else if (qev == X11_EVENT_DISCONNECTED) {
+                if (verbose) {
+                    fprintf(stderr, "xkeepawake: X11 display closed, exiting\n");
+                }
+                running = false;
+                break;
+            }
+        }
+
+        if (dbus_sni_has_pending(&sni)) {
+            dbus_sni_event_t sev = dbus_sni_dispatch(&sni);
+            if (sev == DBUS_SNI_EVENT_TOGGLE) {
+                apply_toggle(&inh, x11, &sni, &next_ping, verbose);
+                continue;
+            } else if (sev == DBUS_SNI_EVENT_QUIT) {
+                running = false;
+                break;
+            }
+        }
+
         struct pollfd pfds[3];
         int nfds = 0;
 
@@ -249,7 +298,8 @@ int main(int argc, char **argv) {
             if (rem_ping <= 0) {
                 inhibit_ping(&inh);
                 next_ping = now_ms + X11_PING_INTERVAL_MS;
-                rem_ping  = X11_PING_INTERVAL_MS;
+                /* Loop back to drain any XCB events queued during ping_xscreensaver */
+                continue;
             }
             if (poll_ms < 0 || rem_ping < poll_ms) {
                 poll_ms = (int)rem_ping;
@@ -309,17 +359,7 @@ int main(int argc, char **argv) {
 
         /* Apply toggle if requested */
         if (toggle_requested) {
-            bool next_state = !inh.active;
-            inhibit_set(&inh, next_state);
-            x11_tray_set_active(x11, next_state);
-            dbus_sni_set_active(&sni, next_state);
-            if (next_state) {
-                next_ping = monotonic_ms() + X11_PING_INTERVAL_MS;
-            }
-            if (verbose) {
-                fprintf(stderr, "xkeepawake: toggled -> %s\n",
-                        next_state ? "ACTIVE" : "PAUSED");
-            }
+            apply_toggle(&inh, x11, &sni, &next_ping, verbose);
         }
 
         /* Periodic X11 screensaver reset while active */

@@ -40,8 +40,15 @@ void x11_ping_activity(x11_ctx_t *ctx);
 /* Update tray icon graphic and tooltip/title for current active state. */
 void x11_tray_set_active(x11_ctx_t *ctx, bool active);
 
-/* Process pending XCB events non-blocking. */
+/* Process pending XCB events non-blocking (reads from X11 socket). */
 x11_event_t x11_dispatch(x11_ctx_t *ctx);
+
+/*
+ * Drain events already buffered in XCB's userspace queue (zero syscalls).
+ * Must be called before poll() so events read during xcb_wait_for_reply()
+ * (e.g., initial MapNotify/Expose after docking) are never stranded.
+ */
+x11_event_t x11_dispatch_queued(x11_ctx_t *ctx);
 
 /* Restore X11 DPMS & ScreenSaver settings and disconnect cleanly. */
 void x11_cleanup(x11_ctx_t *ctx);

@@ -64,6 +64,9 @@ bool dbus_sni_init(dbus_sni_t *sni, bool initial_active);
 /* Return the session bus socket fd for poll(), or -1 if SNI not active. */
 int dbus_sni_fd(const dbus_sni_t *sni);
 
+/* Returns true if SNI already has unread messages buffered in memory. */
+bool dbus_sni_has_pending(const dbus_sni_t *sni);
+
 /* Update icon/tooltip state and emit NewIcon + NewToolTip signals. */
 void dbus_sni_set_active(dbus_sni_t *sni, bool active);
 

@@ -1132,6 +1132,11 @@ int dbus_sni_fd(const dbus_sni_t *sni) {
     return sni->conn->fd;
 }
 
+bool dbus_sni_has_pending(const dbus_sni_t *sni) {
+    if (!sni || !sni->conn || !sni->registered) return false;
+    return sni->conn->rx_len > 0;
+}
+
 void dbus_sni_set_active(dbus_sni_t *sni, bool active) {
     if (!sni || !sni->registered) return;
     if (sni->active == active) return;

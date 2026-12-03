@@ -19,6 +19,7 @@
  *   - freedesktop.org XEmbed System Tray (_NET_SYSTEM_TRAY_S<screen>) with
  *     32-bit ARGB transparency (IceWM native) AND 24-bit ParentRelative +
  *     1-bit clip-mask fallback for non-composited trays
+ *   - Server-side cached icon pixmap (zero CPU & zero allocs on Expose)
  *   - Automatic re-docking on WM/panel restart (MANAGER ClientMessage)
  *   - Crisp native XCB right-click popup menu (zero GTK/Fontconfig/FreeType)
  */
@@ -145,6 +146,13 @@ struct x11_ctx {
     bool            tray_is_argb32;
     uint16_t        tray_w;
     uint16_t        tray_h;
+
+    /* Cached server-side icon pixmap (zero CPU & zero allocs on Expose) */
+    xcb_pixmap_t    icon_pixmap;
+    xcb_pixmap_t    icon_mask;
+    uint16_t        icon_w;
+    uint16_t        icon_h;
+    bool            icon_active;
 
     /* Popup menu state */
     bool            menu_open;
@@ -287,7 +295,7 @@ static xcb_visualid_t query_tray_visual(x11_ctx_t *ctx, xcb_window_t owner) {
     return vid;
 }
 
-/* ---------------- Tray icon rendering ---------------- */
+/* ---------------- Tray icon rendering & caching ---------------- */
 
 static void tray_update_title(x11_ctx_t *ctx) {
     if (!ctx || ctx->tray_win == XCB_WINDOW_NONE) return;
@@ -306,50 +314,62 @@ static void tray_update_title(x11_ctx_t *ctx) {
     }
 }
 
-static void tray_draw_icon(x11_ctx_t *ctx) {
-    if (!ctx || ctx->tray_win == XCB_WINDOW_NONE || ctx->tray_gc == XCB_NONE) return;
-    int w = ctx->tray_w > 0 ? ctx->tray_w : 22;
-    int h = ctx->tray_h > 0 ? ctx->tray_h : 22;
-    if (w > 128) w = 128;
-    if (h > 128) h = 128;
+static void tray_free_icon_cache(x11_ctx_t *ctx) {
+    if (ctx->icon_pixmap != XCB_NONE) {
+        xcb_free_pixmap(ctx->conn, ctx->icon_pixmap);
+        ctx->icon_pixmap = XCB_NONE;
+    }
+    if (ctx->icon_mask != XCB_NONE) {
+        xcb_free_pixmap(ctx->conn, ctx->icon_mask);
+        ctx->icon_mask = XCB_NONE;
+    }
+    ctx->icon_w = 0;
+    ctx->icon_h = 0;
+}
 
-    /* Render square icon centered inside tray slot */
+static bool tray_ensure_icon_cache(x11_ctx_t *ctx, int w, int h) {
+    if (ctx->icon_pixmap != XCB_NONE &&
+        ctx->icon_w == (uint16_t)w &&
+        ctx->icon_h == (uint16_t)h &&
+        ctx->icon_active == ctx->active) {
+        return true;
+    }
+
+    tray_free_icon_cache(ctx);
+
     int sz = w < h ? w : h;
     int ox = (w - sz) / 2;
     int oy = (h - sz) / 2;
 
     if (ctx->tray_is_argb32) {
-        /* 32-bit TrueColor ARGB visual (e.g. IceWM): true alpha transparency! */
         uint32_t *buf = calloc((size_t)w * (size_t)h, sizeof(uint32_t));
         uint32_t *sq  = malloc((size_t)sz * (size_t)sz * sizeof(uint32_t));
         if (!buf || !sq) {
             free(buf);
             free(sq);
-            return;
+            return false;
         }
         icon_render_x11_argb32(sq, sz, sz, ctx->active);
         for (int y = 0; y < sz; y++) {
             memcpy(&buf[(oy + y) * w + ox], &sq[y * sz], (size_t)sz * sizeof(uint32_t));
         }
-        xcb_put_image(ctx->conn, XCB_IMAGE_FORMAT_Z_PIXMAP, ctx->tray_win,
+
+        ctx->icon_pixmap = xcb_generate_id(ctx->conn);
+        xcb_create_pixmap(ctx->conn, 32, ctx->icon_pixmap, ctx->tray_win,
+                          (uint16_t)w, (uint16_t)h);
+        xcb_put_image(ctx->conn, XCB_IMAGE_FORMAT_Z_PIXMAP, ctx->icon_pixmap,
                       ctx->tray_gc, (uint16_t)w, (uint16_t)h, 0, 0, 0, 32,
                       (uint32_t)((size_t)w * (size_t)h * 4u), (const uint8_t *)buf);
         free(sq);
         free(buf);
     } else {
-        /*
-         * 24-bit non-ARGB visual: clear to ParentRelative panel background,
-         * then blit through a 1-bit clip mask for clean native transparency.
-         */
-        xcb_clear_area(ctx->conn, 0, ctx->tray_win, 0, 0, (uint16_t)w, (uint16_t)h);
-
         uint8_t *rgba = malloc((size_t)sz * (size_t)sz * 4u);
         uint32_t *rgb = malloc((size_t)sz * (size_t)sz * sizeof(uint32_t));
         int mask_stride = (sz + 7) / 8;
         uint8_t *mask_bits = calloc((size_t)mask_stride * (size_t)sz, 1);
         if (!rgba || !rgb || !mask_bits) {
             free(rgba); free(rgb); free(mask_bits);
-            return;
+            return false;
         }
 
         icon_render_rgba(rgba, sz, sz, ctx->active);
@@ -365,33 +385,66 @@ static void tray_draw_icon(x11_ctx_t *ctx) {
             }
         }
 
-        xcb_pixmap_t mask_pm = xcb_generate_id(ctx->conn);
-        xcb_create_pixmap(ctx->conn, 1, mask_pm, ctx->tray_win, (uint16_t)sz, (uint16_t)sz);
+        ctx->icon_pixmap = xcb_generate_id(ctx->conn);
+        xcb_create_pixmap(ctx->conn, ctx->tray_depth, ctx->icon_pixmap,
+                          ctx->tray_win, (uint16_t)sz, (uint16_t)sz);
+        xcb_put_image(ctx->conn, XCB_IMAGE_FORMAT_Z_PIXMAP, ctx->icon_pixmap,
+                      ctx->tray_gc, (uint16_t)sz, (uint16_t)sz, 0, 0, 0,
+                      ctx->tray_depth, (uint32_t)((size_t)sz * (size_t)sz * 4u),
+                      (const uint8_t *)rgb);
+
+        ctx->icon_mask = xcb_generate_id(ctx->conn);
+        xcb_create_pixmap(ctx->conn, 1, ctx->icon_mask, ctx->tray_win,
+                          (uint16_t)sz, (uint16_t)sz);
         xcb_gcontext_t mgc = xcb_generate_id(ctx->conn);
         uint32_t mgc_vals[2] = { 1, 0 };
-        xcb_create_gc(ctx->conn, mgc, mask_pm, XCB_GC_FOREGROUND | XCB_GC_BACKGROUND, mgc_vals);
-        xcb_put_image(ctx->conn, XCB_IMAGE_FORMAT_XY_BITMAP, mask_pm, mgc,
+        xcb_create_gc(ctx->conn, mgc, ctx->icon_mask,
+                      XCB_GC_FOREGROUND | XCB_GC_BACKGROUND, mgc_vals);
+        xcb_put_image(ctx->conn, XCB_IMAGE_FORMAT_XY_BITMAP, ctx->icon_mask, mgc,
                       (uint16_t)sz, (uint16_t)sz, 0, 0, 0, 1,
                       (uint32_t)(mask_stride * sz), mask_bits);
-
-        uint32_t clip_vals[3] = { (uint32_t)ox, (uint32_t)oy, mask_pm };
-        xcb_change_gc(ctx->conn, ctx->tray_gc,
-                      XCB_GC_CLIP_ORIGIN_X | XCB_GC_CLIP_ORIGIN_Y | XCB_GC_CLIP_MASK,
-                      clip_vals);
-        xcb_put_image(ctx->conn, XCB_IMAGE_FORMAT_Z_PIXMAP, ctx->tray_win,
-                      ctx->tray_gc, (uint16_t)sz, (uint16_t)sz,
-                      (int16_t)ox, (int16_t)oy, 0, ctx->tray_depth,
-                      (uint32_t)((size_t)sz * (size_t)sz * 4u), (const uint8_t *)rgb);
-
-        /* Reset clip mask */
-        uint32_t none_val = XCB_NONE;
-        xcb_change_gc(ctx->conn, ctx->tray_gc, XCB_GC_CLIP_MASK, &none_val);
         xcb_free_gc(ctx->conn, mgc);
-        xcb_free_pixmap(ctx->conn, mask_pm);
 
         free(rgba);
         free(rgb);
         free(mask_bits);
+    }
+
+    ctx->icon_w      = (uint16_t)w;
+    ctx->icon_h      = (uint16_t)h;
+    ctx->icon_active = ctx->active;
+    return true;
+}
+
+static void tray_draw_icon(x11_ctx_t *ctx) {
+    if (!ctx || ctx->tray_win == XCB_WINDOW_NONE || ctx->tray_gc == XCB_NONE) return;
+    int w = ctx->tray_w > 0 ? ctx->tray_w : 22;
+    int h = ctx->tray_h > 0 ? ctx->tray_h : 22;
+    if (w > 128) w = 128;
+    if (h > 128) h = 128;
+
+    if (!tray_ensure_icon_cache(ctx, w, h)) return;
+
+    if (ctx->tray_is_argb32) {
+        /* Single 28-byte CopyArea from cached 32-bit ARGB pixmap */
+        xcb_copy_area(ctx->conn, ctx->icon_pixmap, ctx->tray_win, ctx->tray_gc,
+                      0, 0, 0, 0, (uint16_t)w, (uint16_t)h);
+    } else {
+        /* 24-bit ParentRelative background + 1-bit clip mask */
+        int sz = w < h ? w : h;
+        int ox = (w - sz) / 2;
+        int oy = (h - sz) / 2;
+        xcb_clear_area(ctx->conn, 0, ctx->tray_win, 0, 0, (uint16_t)w, (uint16_t)h);
+
+        uint32_t clip_vals[3] = { (uint32_t)ox, (uint32_t)oy, ctx->icon_mask };
+        xcb_change_gc(ctx->conn, ctx->tray_gc,
+                      XCB_GC_CLIP_ORIGIN_X | XCB_GC_CLIP_ORIGIN_Y | XCB_GC_CLIP_MASK,
+                      clip_vals);
+        xcb_copy_area(ctx->conn, ctx->icon_pixmap, ctx->tray_win, ctx->tray_gc,
+                      0, 0, (int16_t)ox, (int16_t)oy, (uint16_t)sz, (uint16_t)sz);
+
+        uint32_t none_val = XCB_NONE;
+        xcb_change_gc(ctx->conn, ctx->tray_gc, XCB_GC_CLIP_MASK, &none_val);
     }
 
     xcb_flush(ctx->conn);
@@ -400,6 +453,7 @@ static void tray_draw_icon(x11_ctx_t *ctx) {
 /* ---------------- Tray docking / re-docking ---------------- */
 
 static void tray_destroy_window(x11_ctx_t *ctx) {
+    tray_free_icon_cache(ctx);
     if (ctx->tray_gc != XCB_NONE) {
         xcb_free_gc(ctx->conn, ctx->tray_gc);
         ctx->tray_gc = XCB_NONE;
@@ -878,25 +932,42 @@ void x11_tray_set_active(x11_ctx_t *ctx, bool active) {
     }
 }
 
-x11_event_t x11_dispatch(x11_ctx_t *ctx) {
+static x11_event_t x11_dispatch_events(x11_ctx_t *ctx, bool queued_only) {
     if (!ctx || !ctx->conn) return X11_EVENT_NONE;
     if (xcb_connection_has_error(ctx->conn)) return X11_EVENT_DISCONNECTED;
 
     x11_event_t result = X11_EVENT_NONE;
+    bool need_tray_redraw = false;
+    bool need_menu_redraw = false;
     xcb_generic_event_t *ev;
 
-    while ((ev = xcb_poll_for_event(ctx->conn)) != NULL) {
+    while ((ev = queued_only ? xcb_poll_for_queued_event(ctx->conn)
+                             : xcb_poll_for_event(ctx->conn)) != NULL) {
         uint8_t type = (uint8_t)(ev->response_type & 0x7fu);
 
         switch (type) {
         case XCB_EXPOSE: {
             xcb_expose_event_t *e = (xcb_expose_event_t *)ev;
-            if (e->count == 0) {
-                if (e->window == ctx->tray_win) {
-                    tray_draw_icon(ctx);
-                } else if (e->window == ctx->menu_win && ctx->menu_open) {
-                    menu_draw(ctx);
-                }
+            if (e->window == ctx->tray_win) {
+                need_tray_redraw = true;
+            } else if (e->window == ctx->menu_win && ctx->menu_open) {
+                need_menu_redraw = true;
+            }
+            break;
+        }
+
+        case XCB_MAP_NOTIFY: {
+            xcb_map_notify_event_t *e = (xcb_map_notify_event_t *)ev;
+            if (e->window == ctx->tray_win) {
+                need_tray_redraw = true;
+            }
+            break;
+        }
+
+        case XCB_REPARENT_NOTIFY: {
+            xcb_reparent_notify_event_t *e = (xcb_reparent_notify_event_t *)ev;
+            if (e->window == ctx->tray_win) {
+                need_tray_redraw = true;
             }
             break;
         }
@@ -907,7 +978,7 @@ x11_event_t x11_dispatch(x11_ctx_t *ctx) {
                 if (e->width != ctx->tray_w || e->height != ctx->tray_h) {
                     ctx->tray_w = e->width;
                     ctx->tray_h = e->height;
-                    tray_draw_icon(ctx);
+                    need_tray_redraw = true;
                 }
             }
             break;
@@ -916,8 +987,10 @@ x11_event_t x11_dispatch(x11_ctx_t *ctx) {
         case XCB_DESTROY_NOTIFY: {
             xcb_destroy_notify_event_t *e = (xcb_destroy_notify_event_t *)ev;
             if (e->window == ctx->tray_win) {
+                tray_free_icon_cache(ctx);
                 ctx->tray_win    = XCB_WINDOW_NONE;
                 ctx->tray_docked = false;
+                need_tray_redraw = false;
             }
             break;
         }
@@ -944,7 +1017,7 @@ x11_event_t x11_dispatch(x11_ctx_t *ctx) {
                 }
                 if (hover != ctx->menu_hover) {
                     ctx->menu_hover = hover;
-                    menu_draw(ctx);
+                    need_menu_redraw = true;
                 }
             }
             break;
@@ -954,7 +1027,7 @@ x11_event_t x11_dispatch(x11_ctx_t *ctx) {
             xcb_leave_notify_event_t *l = (xcb_leave_notify_event_t *)ev;
             if (ctx->menu_open && l->event == ctx->menu_win && ctx->menu_hover != -1) {
                 ctx->menu_hover = -1;
-                menu_draw(ctx);
+                need_menu_redraw = true;
             }
             break;
         }
@@ -968,6 +1041,7 @@ x11_event_t x11_dispatch(x11_ctx_t *ctx) {
                                bp->event_y < MENU_PAD_Y + MENU_ROWS * MENU_ROW_H);
                 int row = inside ? ((bp->event_y - MENU_PAD_Y) / MENU_ROW_H) : -1;
                 menu_close(ctx);
+                need_menu_redraw = false;
                 if (row == 0) result = X11_EVENT_TOGGLE;
                 else if (row == 1) result = X11_EVENT_QUIT;
             } else if (bp->event == ctx->tray_win) {
@@ -980,6 +1054,7 @@ x11_event_t x11_dispatch(x11_ctx_t *ctx) {
                 } else if (bp->detail == 3) {
                     /* Right click: popup menu */
                     menu_open_at(ctx, bp->root_x, bp->root_y);
+                    need_menu_redraw = false;
                 }
             }
             break;
@@ -992,8 +1067,23 @@ x11_event_t x11_dispatch(x11_ctx_t *ctx) {
         free(ev);
     }
 
+    if (need_tray_redraw && ctx->tray_docked) {
+        tray_draw_icon(ctx);
+    }
+    if (need_menu_redraw && ctx->menu_open) {
+        menu_draw(ctx);
+    }
+
     if (xcb_connection_has_error(ctx->conn)) return X11_EVENT_DISCONNECTED;
     return result;
+}
+
+x11_event_t x11_dispatch(x11_ctx_t *ctx) {
+    return x11_dispatch_events(ctx, false);
+}
+
+x11_event_t x11_dispatch_queued(x11_ctx_t *ctx) {
+    return x11_dispatch_events(ctx, true);
 }
 
 void x11_cleanup(x11_ctx_t *ctx) {
