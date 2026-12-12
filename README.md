@@ -1,6 +1,7 @@
 # xkeepawake
 
 <p align="center">
+  <a href="https://github.com/MANICX100/xkeepawake/releases/latest"><img src="https://img.shields.io/github/v/release/MANICX100/xkeepawake" alt="Latest release"></a>
   <a href="https://github.com/MANICX100/xkeepawake/actions/workflows/ci.yml"><img src="https://github.com/MANICX100/xkeepawake/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/language-C11-A8B9CC.svg?logo=c&logoColor=white" alt="Language: C11">
@@ -36,13 +37,13 @@ Engineered in pure C11 with strict priorities: **1. Performance → 2. RAM usage
 ### Using `doas` (recommended)
 
 ```sh
-git clone --depth 1 https://github.com/MANICX100/xkeepawake.git /tmp/xkeepawake && make -C /tmp/xkeepawake && doas install -Dm755 /tmp/xkeepawake/xkeepawake /usr/local/bin/xkeepawake && rm -rf /tmp/xkeepawake
+git clone --depth=2 https://github.com/MANICX100/xkeepawake.git /tmp/xkeepawake && make -C /tmp/xkeepawake && doas install -Dm755 /tmp/xkeepawake/xkeepawake /usr/local/bin/xkeepawake && rm -rf /tmp/xkeepawake
 ```
 
 ### Using `sudo` (alternative)
 
 ```sh
-git clone --depth 1 https://github.com/MANICX100/xkeepawake.git /tmp/xkeepawake && make -C /tmp/xkeepawake && sudo install -Dm755 /tmp/xkeepawake/xkeepawake /usr/local/bin/xkeepawake && rm -rf /tmp/xkeepawake
+git clone --depth=2 https://github.com/MANICX100/xkeepawake.git /tmp/xkeepawake && make -C /tmp/xkeepawake && sudo install -Dm755 /tmp/xkeepawake/xkeepawake /usr/local/bin/xkeepawake && rm -rf /tmp/xkeepawake
 ```
 
 ### Build Dependency
@@ -80,7 +81,7 @@ Only a C11 compiler (`gcc` or `clang`), `make`, and `libxcb` headers are require
 
 1. **Primary — freedesktop.org XEmbed (`_NET_SYSTEM_TRAY_S<screen>`)**:
    - Works natively in **IceWM**, **XFCE**, **MATE**, **LXDE**, **LXQt**, **Openbox + tint2**, **Fluxbox**, **i3bar**, **Polybar**, **Awesome**, **dwm**, **KDE Plasma (X11)**, **Cinnamon**, **stalonetray**, and **trayer**.
-   - Supports **32-bit TrueColor ARGB visuals** (used by IceWM's `YXTrayProxy`) for true anti-aliased transparency, **and** automatically falls back to `ParentRelative` + 1-bit clip-mask transparency on 24-bit non-composited panels.
+   - Supports **32-bit TrueColor ARGB visuals** for true anti-aliased transparency, **and** automatically falls back to `ParentRelative` + 1-bit clip-mask transparency on 24-bit non-composited panels.
    - Automatically **re-docks** if your window manager or panel restarts (e.g., `icewm --restart`).
    - Built-in lightweight native XCB right-click popup menu (zero GTK/Fontconfig/FreeType dependencies).
 2. **Fallback — freedesktop/KDE StatusNotifierItem (SNI)**:
@@ -145,7 +146,7 @@ pkill -USR1 xkeepawake
 
 ## Footprint & Performance
 
-Measured live on Linux x86_64 running IceWM (32-bit ARGB tray active + `systemd-logind` block lock + X11 DPMS/ScreenSaver inhibition):
+Measured live on Linux x86_64 running IceWM (`systemd-logind` block lock + X11 DPMS/ScreenSaver inhibition):
 
 | Metric | Measured Value |
 | :--- | :--- |
@@ -168,10 +169,11 @@ make size
 ## Building from Source & Testing
 
 ```sh
-git clone https://github.com/MANICX100/xkeepawake.git
+git clone --depth=2 https://github.com/MANICX100/xkeepawake.git
 cd xkeepawake
 make
 make test
+make test-tray      # optional, requires IceWM, xvfb-run, xwininfo and ImageMagick
 doas make install   # or: sudo make install
 ```
 
@@ -193,6 +195,7 @@ src/
 ├── dbus.c      # Zero-dependency AF_UNIX D-Bus wire client (SASL EXTERNAL, SCM_RIGHTS) + SNI server
 └── icon.c      # Zero-dependency 4x4 supersampled SDF coffee-cup rasterizer (no libm/libpng)
 tests/
+├── test_tray.sh # Check the first icon paint in an isolated IceWM session
 └── test_unit.c # Unit tests for duration parser, D-Bus address parser, and icon renderer
 ```
 

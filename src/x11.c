@@ -363,12 +363,16 @@ static bool tray_ensure_icon_cache(x11_ctx_t *ctx, int w, int h) {
         free(sq);
         free(buf);
     } else {
+        /* XYBitmap pads each row to the server's scanline boundary. A
+         * 24-pixel IceWM icon needs four bytes per row on a 32-bit pad. */
+        const xcb_setup_t *setup = xcb_get_setup(ctx->conn);
+        int pad = setup->bitmap_format_scanline_pad;
+        int mask_stride = ((sz + pad - 1) & -pad) / 8;
+        int bit_flip = setup->bitmap_format_bit_order == XCB_IMAGE_ORDER_MSB_FIRST ? 7 : 0;
         uint8_t *rgba = malloc((size_t)sz * (size_t)sz * 4u);
-        uint32_t *rgb = malloc((size_t)sz * (size_t)sz * sizeof(uint32_t));
-        int mask_stride = (sz + 7) / 8;
         uint8_t *mask_bits = calloc((size_t)mask_stride * (size_t)sz, 1);
-        if (!rgba || !rgb || !mask_bits) {
-            free(rgba); free(rgb); free(mask_bits);
+        if (!rgba || !mask_bits) {
+            free(rgba); free(mask_bits);
             return false;
         }
 
@@ -377,10 +381,10 @@ static bool tray_ensure_icon_cache(x11_ctx_t *ctx, int w, int h) {
             for (int x = 0; x < sz; x++) {
                 size_t i = (size_t)(y * sz + x) * 4u;
                 uint8_t r = rgba[i + 0], g = rgba[i + 1], b = rgba[i + 2], a = rgba[i + 3];
-                rgb[y * sz + x] = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+                uint32_t pixel = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+                memcpy(rgba + i, &pixel, sizeof(pixel));
                 if (a >= 110) {
-                    /* X11 XYBitmap LSBFirst bit order */
-                    mask_bits[y * mask_stride + (x >> 3)] |= (uint8_t)(1u << (x & 7));
+                    mask_bits[y * mask_stride + (x >> 3)] |= (uint8_t)(1u << ((x & 7) ^ bit_flip));
                 }
             }
         }
@@ -391,7 +395,7 @@ static bool tray_ensure_icon_cache(x11_ctx_t *ctx, int w, int h) {
         xcb_put_image(ctx->conn, XCB_IMAGE_FORMAT_Z_PIXMAP, ctx->icon_pixmap,
                       ctx->tray_gc, (uint16_t)sz, (uint16_t)sz, 0, 0, 0,
                       ctx->tray_depth, (uint32_t)((size_t)sz * (size_t)sz * 4u),
-                      (const uint8_t *)rgb);
+                      rgba);
 
         ctx->icon_mask = xcb_generate_id(ctx->conn);
         xcb_create_pixmap(ctx->conn, 1, ctx->icon_mask, ctx->tray_win,
@@ -406,7 +410,6 @@ static bool tray_ensure_icon_cache(x11_ctx_t *ctx, int w, int h) {
         xcb_free_gc(ctx->conn, mgc);
 
         free(rgba);
-        free(rgb);
         free(mask_bits);
     }
 

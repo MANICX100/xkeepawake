@@ -14,7 +14,7 @@ XCB_LIBS   := $(shell pkg-config --libs xcb 2>/dev/null || echo "-lxcb")
 
 LDFLAGS ?= -flto -Wl,--gc-sections -Wl,-O1 -Wl,--as-needed
 
-.PHONY: all clean install uninstall test size
+.PHONY: all clean install uninstall test test-tray size
 
 all: $(TARGET)
 
@@ -25,7 +25,10 @@ $(TARGET): $(SRCS) $(HDRS)
 test: tests/test_unit
 	./tests/test_unit
 
-tests/test_unit: tests/test_unit.c src/dbus.c src/icon.c src/main.c $(HDRS)
+test-tray: $(TARGET)
+	xvfb-run -a -s "-screen 0 800x600x24" sh tests/test_tray.sh
+
+tests/test_unit: tests/test_unit.c $(SRCS) $(HDRS)
 	$(CC) $(WARN) -O2 -DXKEEPAWAKE_UNIT_TEST tests/test_unit.c src/dbus.c src/icon.c src/main.c src/inhibit.c src/x11.c $(XCB_CFLAGS) -o $@ $(XCB_LIBS)
 
 size: $(TARGET)

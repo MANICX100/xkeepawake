@@ -17,7 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define XKEEPAWAKE_VERSION     "1.0.0"
+#define XKEEPAWAKE_VERSION     "1.0.1"
 #define X11_PING_INTERVAL_MS   50000LL
 
 /*
